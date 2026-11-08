@@ -717,7 +717,7 @@ async function handleRoute(url: URL, env: Env, ctx: ExecutionContext): Promise<R
     if (url.pathname === "/faculty") {
       const cacheKey = "faculty_list_v1";
       const cached = await env.CACHE.get(cacheKey, "json");
-      if (cached) return json({ data: { faculty: cached }, cached: true, source: "kv-cache" });
+      if (cached) return json({ data: { faculty: cached }, cached: true, source: "kv-cache" }, 200, rosterTtl);
       return json({ error: "Faculty catalog not found in cache" }, 404);
     }
 
@@ -735,17 +735,17 @@ async function handleRoute(url: URL, env: Env, ctx: ExecutionContext): Promise<R
       const schools = [...new Set(roster.map((r) => r.school))]
         .sort()
         .map((s) => ({ id: s, school_name: s.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) }));
-      return json({ success: true, schools, cached: true, source: "roster" });
+      return json({ success: true, schools, cached: true, source: "roster" }, 200, rosterTtl);
     }
 
     // ---- roster ----
     if (url.pathname === "/faculty/roster") {
       const cacheKey = "faculty_roster_v1";
       const cached = await env.CACHE.get(cacheKey, "json");
-      if (cached) return json({ data: { faculty: cached }, cached: true, source: "kv-cache" });
+      if (cached) return json({ data: { faculty: cached }, cached: true, source: "kv-cache" }, 200, rosterTtl);
       try {
         const roster = await buildRoster(env, ctx);
-        return json({ data: { faculty: roster }, cached: false, source: "chennai-wp-fresh" });
+        return json({ data: { faculty: roster }, cached: false, source: "chennai-wp-fresh" }, 200, rosterTtl);
       } catch (err) {
         return json({ error: String(err) }, 502);
       }
@@ -784,14 +784,14 @@ async function handleRoute(url: URL, env: Env, ctx: ExecutionContext): Promise<R
       const empId = /^[0-9]+$/.test(raw) ? raw : (() => { try { return atob(raw).trim(); } catch { return raw; } })();
       const cacheKey = `directory_profile_${empId}_v1`;
       const cached = await env.CACHE.get(cacheKey, "json");
-      if (cached) return json({ data: cached, cached: true, source: "kv-cache" });
+      if (cached) return json({ data: cached, cached: true, source: "kv-cache" }, 200, rosterTtl);
       try {
         const bundle = await buildCombinedProfile(env, empId);
         if (!bundle) return json({ data: null }, 404);
         // Only cache when we actually got something useful; short TTL if directorycc was down
         const ttlToUse = bundle.directory?.available ? rosterTtl : ttl;
         ctx.waitUntil(env.CACHE.put(cacheKey, JSON.stringify(bundle), { expirationTtl: ttlToUse }).catch(() => {}));
-        return json({ data: bundle, cached: false, source: "fresh" });
+        return json({ data: bundle, cached: false, source: "fresh" }, 200, ttlToUse);
       } catch (err) {
         return json({ error: String(err) }, 502);
       }
@@ -804,12 +804,12 @@ async function handleRoute(url: URL, env: Env, ctx: ExecutionContext): Promise<R
       const empId = /^[0-9]+$/.test(raw) ? raw : atob(raw).trim();
       const cacheKey = `profile_${empId}_v1`;
       const cached = await env.CACHE.get(cacheKey, "json");
-      if (cached) return json({ data: cached, cached: true, source: "kv-cache" });
+      if (cached) return json({ data: cached, cached: true, source: "kv-cache" }, 200, ttl);
       try {
         const bundle = await buildProfile(env, empId);
         if (!bundle) return json({ data: null }, 404);
         ctx.waitUntil(env.CACHE.put(cacheKey, JSON.stringify(bundle), { expirationTtl: ttl }).catch(() => {}));
-        return json({ data: bundle, cached: false, source: "kv-catalog" });
+        return json({ data: bundle, cached: false, source: "kv-catalog" }, 200, ttl);
       } catch (err) {
         return json({ error: String(err) }, 502);
       }
@@ -819,8 +819,8 @@ async function handleRoute(url: URL, env: Env, ctx: ExecutionContext): Promise<R
     if (url.pathname === "/faculty/all-data" || url.pathname === "/faculty/all-data/") {
       const cacheKey = "faculty_all_data_v1";
       const cached = await env.CACHE.get(cacheKey, "json");
-      if (cached) return json({ data: { faculty: cached }, cached: true, source: "kv-cache" });
-      return json({ data: { faculty: facultyAllData }, cached: true, source: "baked-in" });
+      if (cached) return json({ data: { faculty: cached }, cached: true, source: "kv-cache" }, 200, rosterTtl);
+      return json({ data: { faculty: facultyAllData }, cached: true, source: "baked-in" }, 200, rosterTtl);
     }
 
     const allDataSingleMatch = url.pathname.match(/^\/faculty\/all-data\/(.+)$/);
@@ -828,12 +828,12 @@ async function handleRoute(url: URL, env: Env, ctx: ExecutionContext): Promise<R
       const raw = decodeURIComponent(allDataSingleMatch[1]);
       const empId = /^[0-9]+$/.test(raw) ? raw : (() => { try { return atob(raw).trim(); } catch { return raw; } })();
       const single = (facultyAllData as readonly any[]).find((f) => f.employeeId === empId);
-      if (single) return json({ data: single, cached: true, source: "baked-in" });
+      if (single) return json({ data: single, cached: true, source: "baked-in" }, 200, rosterTtl);
       const cacheKey = `directory_profile_${empId}_v1`;
       const cached: any = await env.CACHE.get(cacheKey, "json");
       if (cached) {
         const flat = { ...(cached.prof || {}), ...(cached.directory || {}) };
-        return json({ data: flat, cached: true, source: "kv-cache" });
+        return json({ data: flat, cached: true, source: "kv-cache" }, 200, rosterTtl);
       }
       return json({ data: null }, 404);
     }
@@ -842,11 +842,11 @@ async function handleRoute(url: URL, env: Env, ctx: ExecutionContext): Promise<R
     if (url.pathname === "/faculty/combined" || url.pathname === "/faculty/all") {
       const cacheKey = "faculty_combined_v1";
       const cached = await env.CACHE.get(cacheKey, "json");
-      if (cached) return json({ data: { faculty: cached }, cached: true, source: "kv-cache" });
+      if (cached) return json({ data: { faculty: cached }, cached: true, source: "kv-cache" }, 200, rosterTtl);
       try {
         const combined = await buildCombinedCatalog(env, ctx);
         ctx.waitUntil(env.CACHE.put(cacheKey, JSON.stringify(combined), { expirationTtl: rosterTtl }).catch(() => {}));
-        return json({ data: { faculty: combined }, cached: false, source: "fresh" });
+        return json({ data: { faculty: combined }, cached: false, source: "fresh" }, 200, rosterTtl);
       } catch (err) {
         return json({ error: String(err) }, 502);
       }
@@ -864,11 +864,40 @@ export default {
       return new Response("Method not allowed", { status: 405, headers: CORS_HEADERS });
     }
 
+    // Workers Cache API (caches.default):
+    // Intercepts requests at Cloudflare's Edge Cache.
+    // A cache HIT is returned immediately, completely bypassing KV reads and Worker CPU execution.
+    const cache = caches.default;
+    const cacheKey = new Request(request.url, { method: "GET" });
+    const cachedResponse = await cache.match(cacheKey);
+
+    if (cachedResponse) {
+      const headers = new Headers(cachedResponse.headers);
+      headers.set("X-Worker-Cache", "HIT");
+      headers.set("CF-Cache-Status", "HIT");
+      if (request.method === "HEAD") {
+        return new Response(null, { status: cachedResponse.status, headers });
+      }
+      return new Response(cachedResponse.body, { status: cachedResponse.status, headers });
+    }
+
     const url = new URL(request.url);
     const response = await handleRoute(url, env, ctx);
-    if (request.method === "HEAD") {
-      return new Response(null, { status: response.status, headers: response.headers });
+
+    // Cache successful responses in Cloudflare's edge cache (Cache API)
+    if (response.status === 200) {
+      const cacheControl = response.headers.get("Cache-Control") || "";
+      if (cacheControl.includes("public") && !cacheControl.includes("no-store")) {
+        ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
+      }
     }
-    return response;
+
+    const headers = new Headers(response.headers);
+    headers.set("X-Worker-Cache", "MISS");
+
+    if (request.method === "HEAD") {
+      return new Response(null, { status: response.status, headers });
+    }
+    return new Response(response.body, { status: response.status, headers });
   },
 };
