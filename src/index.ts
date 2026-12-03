@@ -32,6 +32,7 @@
  * AmazeCC app used to fetch from third-party origins in the browser:
  *   /transport/buses        public VTOP bus routes (via api.amazecc.com)
  *   /fresher/resources      dashboard fresher links (via api.amazecc.com)
+ *   /marks/stats?classIds=A,B&semesterId=...  public cohort aggregates, 3h KV TTL
  *   /unmessify/{file}.json  mess menus + laundry slots (unmessify GitHub Pages)
  *   /github/commits         this repo's changelog (api.github.com)
  *   /wp-media/{id}          VIT Chennai WordPress media lookup
@@ -552,6 +553,8 @@ const TTL = {
   buses: DAY,
   /** A curated link list; the app only needs it on first paint. */
   fresherResources: DAY,
+  /** Public cohort aggregates — refresh three-hourly, keep stale for outages. */
+  marksStats: 3 * HOUR,
   /** Mess/laundry sheets are rewritten roughly weekly. */
   unmessify: 6 * HOUR,
   /** Changelog / GitHub commits mirror. */
@@ -624,6 +627,16 @@ async function cachedProxy(
   }
 }
 
+/** Cache key for a public marks-stats read, stable for the same class set + semester. */
+async function marksStatsKey(classIds: string[], semesterId: string): Promise<string> {
+  const bytes = new TextEncoder().encode([semesterId, ...classIds].join("|"));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `marks_stats_v1_${hex.slice(0, 32)}`;
+}
+
 async function handleRoute(url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
   const ttl = parseInt(env.CACHE_TTL_SECONDS || "3600", 10);
   const rosterTtl = 24 * 60 * 60;
@@ -639,6 +652,32 @@ async function handleRoute(url: URL, env: Env, ctx: ExecutionContext): Promise<R
         fetch(`${amazeccApiBase(env)}/api/buses`, {
           headers: { "User-Agent": USER_AGENT },
         })
+      );
+    }
+
+    // ---- public cohort marks statistics (3h freshness) ----
+    //
+    // Aggregates are now public on both API hosts; this worker is the single
+    // read-through entry point. The upstream call is POST so the primary API
+    // keeps its JSON contract, but the public route is a cacheable GET.
+    if (url.pathname === "/marks/stats") {
+      const classIds = Array.from(
+        new Set(
+          (url.searchParams.get("classIds") || "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+        ),
+      ).slice(0, 100);
+      if (classIds.length === 0) return json({ success: false, error: "no_classes" }, 400, 0);
+      const semesterId = (url.searchParams.get("semesterId") || "").slice(0, 64);
+      const key = await marksStatsKey(classIds, semesterId);
+      return cachedProxy(env, ctx, key, TTL.marksStats, STALE_GRACE, () =>
+        fetch(`${amazeccApiBase(env)}/api/marks/stats`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "User-Agent": USER_AGENT },
+          body: JSON.stringify({ classIds, ...(semesterId ? { semesterId } : {}) }),
+        }),
       );
     }
 
