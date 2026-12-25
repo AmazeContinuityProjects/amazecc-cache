@@ -32,6 +32,7 @@
  * AmazeCC app used to fetch from third-party origins in the browser:
  *   /transport/buses        public VTOP bus routes (via api.amazecc.com)
  *   /fresher/resources      dashboard fresher links (via api.amazecc.com)
+ *   /events                 public Event Hub list (via api.amazecc.com)
  *   /marks/stats?classIds=A,B&semesterId=...  public cohort aggregates, 3h KV TTL
  *   /unmessify/{file}.json  mess menus + laundry slots (unmessify GitHub Pages)
  *   /github/commits         this repo's changelog (api.github.com)
@@ -553,6 +554,8 @@ const TTL = {
   buses: DAY,
   /** A curated link list; the app only needs it on first paint. */
   fresherResources: DAY,
+  /** Events open, fill and close during the day. */
+  events: 10 * MINUTE,
   /** Public cohort aggregates — refresh three-hourly, keep stale for outages. */
   marksStats: 3 * HOUR,
   /** Mess/laundry sheets are rewritten roughly weekly. */
@@ -568,6 +571,9 @@ const TTL = {
  * outage degrades to "slightly old data" instead of an error.
  */
 const STALE_GRACE = 30 * DAY;
+
+/** A month-old event list would send students to events that are over. */
+const EVENTS_STALE_GRACE = DAY;
 
 /** Upstream body, passed through untouched with edge cache headers. */
 function proxied(body: string, source: string, ttlSeconds = 3600): Response {
@@ -691,6 +697,25 @@ async function handleRoute(url: URL, env: Env, ctx: ExecutionContext): Promise<R
           headers: { "User-Agent": USER_AGENT },
         })
       );
+    }
+
+    // ---- public Event Hub list ----
+    //
+    // The same for everyone. Registrations and profiles need a student's
+    // Event Hub session and stay on the API.
+    if (url.pathname === "/events") {
+      return cachedProxy(env, ctx, "events_v1", TTL.events, EVENTS_STALE_GRACE, async () => {
+        const res = await fetch(`${amazeccApiBase(env)}/api/events`, {
+          headers: { "User-Agent": USER_AGENT },
+        });
+        if (!res.ok) return res;
+        // An empty list usually means Event Hub sent an error page. Treat it as
+        // a failure so it never replaces a good copy.
+        const body = await res.text();
+        const events: unknown = JSON.parse(body);
+        if (!Array.isArray(events) || events.length === 0) throw new Error("upstream returned no events");
+        return new Response(body);
+      });
     }
 
     // ---- unmessify mess menus + laundry slots ----

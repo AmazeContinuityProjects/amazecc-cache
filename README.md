@@ -29,6 +29,8 @@ parsing is unchanged apart from the URL it requests.
   `api.amazecc.com/api/buses`)
 - `/fresher/resources` — dashboard fresher links (proxied from
   `api.amazecc.com/api/fresher-resources`)
+- `/events` — public Event Hub list (proxied from `api.amazecc.com/api/events`).
+  Registrations and profiles need a student's session and stay on the API.
 - `/unmessify/{file}.json` — mess menus + laundry slots. Filename is matched
   against a fixed allowlist of 13 files, so this cannot be used as a general
   proxy.
@@ -51,6 +53,7 @@ error, so an origin outage degrades to slightly-old data.
 | --- | --- | --- |
 | `/transport/buses` | 6h | 30d |
 | `/fresher/resources` | 1d | 30d |
+| `/events` | 10m | 1d |
 | `/unmessify/*` | 6h | 30d |
 | `/github/commits` | 5m | 30d |
 | `/wp-media/{id}` | 7d | 30d |
