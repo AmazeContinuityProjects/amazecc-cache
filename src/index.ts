@@ -32,7 +32,7 @@
  * AmazeCC app used to fetch from third-party origins in the browser:
  *   /transport/buses        public VTOP bus routes (via api.amazecc.com)
  *   /fresher/resources      dashboard fresher links (via api.amazecc.com)
- *   /marks/stats?classIds=A,B&semesterId=...  public cohort aggregates, 3h KV TTL
+ *   /marks/stats?classIds=A,B&semesterId=...  public cohort aggregates, 3h edge cache, no KV
  *   /unmessify/{file}.json  mess menus + laundry slots (unmessify GitHub Pages)
  *   /github/commits         this repo's changelog (api.github.com)
  *   /wp-media/{id}          VIT Chennai WordPress media lookup
@@ -553,7 +553,7 @@ const TTL = {
   buses: DAY,
   /** A curated link list; the app only needs it on first paint. */
   fresherResources: DAY,
-  /** Public cohort aggregates — refresh three-hourly, keep stale for outages. */
+  /** Public cohort aggregates — edge cache only, three-hourly. */
   marksStats: 3 * HOUR,
   /** Mess/laundry sheets are rewritten roughly weekly. */
   unmessify: 6 * HOUR,
@@ -585,12 +585,12 @@ function proxied(body: string, source: string, ttlSeconds = 3600): Response {
 /**
  * Read-through cache for a public upstream document.
  *
- * Two KV keys do the work: `key` holds the last good body under a long TTL, and
- * `${key}:fresh` marks that body as still worth trusting under the short one.
- * A hit on the fresh marker answers straight from KV without touching the
- * upstream. A miss refetches — and if the upstream is down we serve the stale
- * body rather than an error, because a slightly out-of-date bus route beats no
- * bus route at all.
+ * One KV key per document holds the last good body under a long TTL. Its metadata
+ * says until when that body is worth trusting; until then it is answered straight
+ * from KV without touching the upstream. Freshness is not a second key because
+ * the free plan allows 1,000 KV writes a day. After that it refetches, and if
+ * the upstream is down we serve the stale body rather than an error, because a
+ * slightly out-of-date bus route beats no bus route at all.
  *
  * Only the upstream's own success/failure decides what gets written: an error
  * page is never cached over a good copy.
@@ -603,10 +603,9 @@ async function cachedProxy(
   staleTtlSeconds: number,
   fetchUpstream: () => Promise<Response>,
 ): Promise<Response> {
-  const isFresh = (await env.CACHE.get(`${key}:fresh`)) !== null;
-  if (isFresh) {
-    const body = await env.CACHE.get(key);
-    if (body !== null) return proxied(body, "kv-cache", freshTtlSeconds);
+  const saved = await env.CACHE.getWithMetadata<{ freshUntil?: number }>(key);
+  if (saved.value !== null && (saved.metadata?.freshUntil ?? 0) > Date.now()) {
+    return proxied(saved.value, "kv-cache", freshTtlSeconds);
   }
 
   try {
@@ -614,27 +613,16 @@ async function cachedProxy(
     if (!res.ok) throw new Error(`upstream returned ${res.status}`);
     const body = await res.text();
     ctx.waitUntil(
-      Promise.all([
-        env.CACHE.put(key, body, { expirationTtl: staleTtlSeconds }),
-        env.CACHE.put(`${key}:fresh`, "1", { expirationTtl: freshTtlSeconds }),
-      ]).catch(() => {})
+      env.CACHE.put(key, body, {
+        expirationTtl: staleTtlSeconds,
+        metadata: { freshUntil: Date.now() + freshTtlSeconds * 1000 },
+      }).catch(() => {})
     );
     return proxied(body, "upstream-fresh", freshTtlSeconds);
   } catch (err) {
-    const stale = await env.CACHE.get(key);
-    if (stale !== null) return proxied(stale, "kv-stale", 60);
+    if (saved.value !== null) return proxied(saved.value, "kv-stale", 60);
     return json({ error: String(err) }, 502, 0);
   }
-}
-
-/** Cache key for a public marks-stats read, stable for the same class set + semester. */
-async function marksStatsKey(classIds: string[], semesterId: string): Promise<string> {
-  const bytes = new TextEncoder().encode([semesterId, ...classIds].join("|"));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const hex = Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-  return `marks_stats_v1_${hex.slice(0, 32)}`;
 }
 
 async function handleRoute(url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -660,6 +648,10 @@ async function handleRoute(url: URL, env: Env, ctx: ExecutionContext): Promise<R
     // Aggregates are now public on both API hosts; this worker is the single
     // read-through entry point. The upstream call is POST so the primary API
     // keeps its JSON contract, but the public route is a cacheable GET.
+    //
+    // Kept in the edge cache only, never in KV: the class list is each student's
+    // own, so nearly every student needs a copy of their own, and that alone used
+    // up the 1,000 KV writes a day. If this fails the app asks the API itself.
     if (url.pathname === "/marks/stats") {
       const classIds = Array.from(
         new Set(
@@ -671,14 +663,17 @@ async function handleRoute(url: URL, env: Env, ctx: ExecutionContext): Promise<R
       ).slice(0, 100);
       if (classIds.length === 0) return json({ success: false, error: "no_classes" }, 400, 0);
       const semesterId = (url.searchParams.get("semesterId") || "").slice(0, 64);
-      const key = await marksStatsKey(classIds, semesterId);
-      return cachedProxy(env, ctx, key, TTL.marksStats, STALE_GRACE, () =>
-        fetch(`${amazeccApiBase(env)}/api/marks/stats`, {
+      try {
+        const res = await fetch(`${amazeccApiBase(env)}/api/marks/stats`, {
           method: "POST",
           headers: { "Content-Type": "application/json", "User-Agent": USER_AGENT },
           body: JSON.stringify({ classIds, ...(semesterId ? { semesterId } : {}) }),
-        }),
-      );
+        });
+        if (!res.ok) throw new Error(`upstream returned ${res.status}`);
+        return proxied(await res.text(), "upstream-fresh", TTL.marksStats);
+      } catch (err) {
+        return json({ error: String(err) }, 502, 0);
+      }
     }
 
     // ---- fresher resources ----
