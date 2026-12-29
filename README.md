@@ -42,9 +42,9 @@ Every proxy responds with an `X-AmazeCC-Source` header: `kv-cache`,
 
 #### Caching model
 
-Each proxy keeps two KV keys — the body under a long TTL, and a `:fresh`
-marker under a short one. A hit on the marker answers straight from KV. A miss
-refetches, and if the upstream is down it serves the stale body rather than an
+Each proxy keeps one KV key: the body under a long TTL, with the time it stops
+being fresh in the key's metadata. Until then it is answered straight from KV.
+After that the proxy refetches, and if the upstream is down it serves the stale body rather than an
 error, so an origin outage degrades to slightly-old data.
 
 | Route | Fresh | Stale grace |
@@ -54,6 +54,10 @@ error, so an origin outage degrades to slightly-old data.
 | `/unmessify/*` | 6h | 30d |
 | `/github/commits` | 5m | 30d |
 | `/wp-media/{id}` | 7d | 30d |
+
+`/marks/stats` is kept in the edge cache only (3h), never in KV. Its key is each
+student's own class list, so in KV nearly every student needed two writes of
+their own per refresh, which used up the free plan's 1,000 writes a day.
 
 There is deliberately no generic `?url=` passthrough. An open proxy on this
 worker would be free bandwidth on our account, our IP reputation attached to
